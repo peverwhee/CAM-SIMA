@@ -1,6 +1,6 @@
 ! these are QPC4 snapshots and require custom physical constant definitions.
-ncdata = '/glade/campaign/cesm/community/amwg/sima_baselines/cam_sima_test_snapshots/cam_ne5np4_hack_convect_shallow_snapshot_derecho_gnu_before_c20250220.nc'
-ncdata_check = '/glade/campaign/cesm/community/amwg/sima_baselines/cam_sima_test_snapshots/cam_ne5np4_hack_convect_shallow_snapshot_derecho_gnu_after_c20250220.nc'
+ncdata = '/glade/campaign/cesm/amwg/soft_eng/sima_baselines/cam_sima_test_snapshots/cam_ne5np4_hack_convect_shallow_snapshot_derecho_gnu_before_c20250220.nc'
+ncdata_check = '/glade/campaign/cesm/amwg/soft_eng/sima_baselines/cam_sima_test_snapshots/cam_ne5np4_hack_convect_shallow_snapshot_derecho_gnu_after_c20250220.nc'
 
 pver = 26
 user_defined_cpwv       = 1.846e3
@@ -21,7 +21,7 @@ zmconv_momcu           =  0.4000D0
 zmconv_num_cin         =  5
 zmconv_parcel_pbl              = .false.
 zmconv_tau             =  3600.0
-zmconv_tiedke_add              =  0.5
+zmconv_tiedtke_add              =  0.5
 
 ! snapshot is sourced from SE dycore
 hkconv_c0 = 1.0e-4

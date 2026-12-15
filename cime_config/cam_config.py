@@ -32,6 +32,7 @@ from cam_build_cache import BuildCacheCAM # Re-build consistency cache
 # Import fortran auto-generation routines:
 from cam_autogen import generate_registry, generate_physics_suites
 from cam_autogen import generate_init_routines
+from cam_autogen import generate_restart_routines
 
 ###############################################################################
 #HELPER FUNCTIONS
@@ -182,12 +183,15 @@ class ConfigCAM:
         nthrds = case.get_value("NTHRDS_ATM")               # Number of model OpenMP threads
         start_date = case.get_value("RUN_STARTDATE")        # Model simulation start date
         debug_case = case.get_value("DEBUG")                # Case debug flag
+        sim_year = case.get_value("CAM_SIM_YEAR")           # Simulation (climatology) year
+        sim_type = case.get_value("CAM_SIM_TYPE")           # Simulation type (transient compsets)
 
         # Save case variables needed for code auto-generation:
         self.__atm_root = case.get_value("COMP_ROOT_DIR_ATM")
         self.__caseroot = case.get_value("CASEROOT")
-        self.__bldroot = os.path.join(exeroot, "atm", "obj")
+        self.__bldroot  = os.path.join(exeroot, "atm", "obj")
         self.__atm_name = case.get_value("COMP_ATM")
+        self.__gpu_flag = case.get_value("OPENACC_GPU_OFFLOAD") #Returns a Boolean
 
         # Save CPP definitions as a list:
         self.__cppdefs = [x for x in case.get_value("CAM_CPPDEFS").split() if x]
@@ -240,8 +244,12 @@ class ConfigCAM:
         # Save local (cime_config) directory path:
         cime_conf_path = os.path.dirname(os.path.abspath(__file__))
 
-        # Save path to the "data" src direcotry:
+        # Save path to the "data" src directory:
         data_nml_path = os.path.join(cime_conf_path, os.pardir, "src", "data")
+
+        # Save path to the "cpl/nuopc" src directory:
+        cpl_nuopc_nml_path = os.path.join(cime_conf_path, os.pardir, "src", "cpl",
+                                          "nuopc")
 
         # Create empty XML namelist definition files dictionary:
         self.__xml_nml_def_files = OrderedDict()
@@ -250,6 +258,10 @@ class ConfigCAM:
         self._add_xml_nml_file(cime_conf_path, "namelist_definition_cam.xml")
         self._add_xml_nml_file(data_nml_path, "namelist_definition_physconst.xml")
         self._add_xml_nml_file(data_nml_path, "namelist_definition_ref_pres.xml")
+        self._add_xml_nml_file(cpl_nuopc_nml_path,
+                               "namelist_definition_atm_stream_ndep.xml")
+        self._add_xml_nml_file(cpl_nuopc_nml_path,
+                               "namelist_definition_drv_flds.xml")
 
         #----------------------------------------------------
         # Set CAM start date (needed for namelist generation)
@@ -265,6 +277,34 @@ class ConfigCAM:
 
         self.create_config("ic_ymd", "Start date of model run.",
                            start_date_cam, is_nml_attr=True)
+
+        #----------------------------------------------------
+        # Set simulation year (needed for namelist generation)
+        #----------------------------------------------------
+
+        # CAM_SIM_YEAR is empty for compsets without a recognized
+        # time period, which CIME returns as None:
+        if sim_year is None:
+            sim_year = ""
+        # End if
+
+        self.create_config("sim_year",
+                           "Simulation (climatology) year used for namelist defaults.",
+                           sim_year, is_nml_attr=True)
+
+        #----------------------------------------------------
+        # Set simulation type (needed for namelist generation)
+        #----------------------------------------------------
+
+        # CAM_SIM_TYPE is empty for compsets that are not transient,
+        # which CIME returns as None:
+        if sim_type is None:
+            sim_type = ""
+        # End if
+
+        self.create_config("sim_type",
+                           "Simulation type (e.g. historical) used for namelist defaults.",
+                           sim_type, is_nml_attr=True)
 
         #----------------------------------------------------
         # Set CAM debug flag (needed for namelist generation)
@@ -481,31 +521,31 @@ class ConfigCAM:
         self.create_config("analytic_ic", analy_ic_desc,
                            analy_ic_val, [0, 1], is_nml_attr=True)
 
-        #--------------------
-        # Set ocean component
-        #--------------------
+        #--------------------------
+        # Check if running an
+        # aquaplanet configuration
+        #--------------------------
 
-        ocn_valid_vals = ["docn", "dom", "som", "socn",
-                          "aquaplanet", "pop", "mom"]
+        if user_config_opts.aquaplanet:
+            aquap_flag = 1
+        else:
+            aquap_flag = 0
 
-        ocn_desc = ["The ocean model being used.",
-                    "Valid values include prognostic ocean models (POP or MOM),",
-                    "data ocean models (DOCN or DOM), a stub ocean (SOCN), ",
-                    "and an aqua planet ocean (aquaplanet).",
-                    "This does not impact how the case is built, only how",
-                    "attributes are matched when searching for namelist defaults."]
+        aquap_desc = ["Switch to use aquaplanet configuration: ",
+                      "0 => no ",
+                      "1 => yes."]
 
-        self.create_config("ocn", ocn_desc, comp_ocn,
-                           ocn_valid_vals, is_nml_attr=True)
+        self.create_config("aquaplanet", aquap_desc,
+                           aquap_flag, [0, 1], is_nml_attr=True)
+
+        #--------------------------
+        # Set physics_suites string
+        #--------------------------
 
         phys_desc = ["A semicolon-separated list of physics suite definition "
                      "file (SDF) names.",
                      "To specify the Kessler and Held-Suarez suites as ",
                      "run time options, use '--physics-suites kessler;held_suarez_1994'."]
-
-        #--------------------------
-        # Set physics_suites string
-        #--------------------------
 
         self.create_config("physics_suites", phys_desc,
                            user_config_opts.physics_suites)
@@ -580,25 +620,25 @@ class ConfigCAM:
         >>> config_opts = ConfigCAM.parse_config_opts("--physics-suites kessler")
         >>> vargs = vars(config_opts)
         >>> [(x, vargs[x]) for x in sorted(vargs)]
-        [('analytic_ic', False), ('dyn', ''), ('dyn_kind', 'REAL64'), ('phys_kind', 'REAL64'), ('physics_suites', 'kessler')]
+        [('analytic_ic', False), ('aquaplanet', False), ('dyn', ''), ('dyn_kind', 'REAL64'), ('phys_kind', 'REAL64'), ('physics_suites', 'kessler')]
 
         4.  Check that parse_config_opts works as expected when given a physics suite and a second argument:
         >>> config_opts = ConfigCAM.parse_config_opts("--physics-suites kessler --dyn se")
         >>> vargs = vars(config_opts)
         >>> [(x, vargs[x]) for x in sorted(vargs)]
-        [('analytic_ic', False), ('dyn', 'se'), ('dyn_kind', 'REAL64'), ('phys_kind', 'REAL64'), ('physics_suites', 'kessler')]
+        [('analytic_ic', False), ('aquaplanet', False), ('dyn', 'se'), ('dyn_kind', 'REAL64'), ('phys_kind', 'REAL64'), ('physics_suites', 'kessler')]
 
         5.  Check that parse_config_opts works as expected when given both a string and logical argument:
         >>> config_opts = ConfigCAM.parse_config_opts("--physics-suites kessler --dyn se --analytic-ic")
         >>> vargs = vars(config_opts)
         >>> [(x, vargs[x]) for x in sorted(vargs)]
-        [('analytic_ic', True), ('dyn', 'se'), ('dyn_kind', 'REAL64'), ('phys_kind', 'REAL64'), ('physics_suites', 'kessler')]
+        [('analytic_ic', True), ('aquaplanet', False), ('dyn', 'se'), ('dyn_kind', 'REAL64'), ('phys_kind', 'REAL64'), ('physics_suites', 'kessler')]
 
         6.  Check that parse_config_opts works as expected when given multiple physics suites:
         >>> config_opts = ConfigCAM.parse_config_opts("--physics-suites kessler;musica")
         >>> vargs = vars(config_opts)
         >>> [(x, vargs[x]) for x in sorted(vargs)]
-        [('analytic_ic', False), ('dyn', ''), ('dyn_kind', 'REAL64'), ('phys_kind', 'REAL64'), ('physics_suites', 'kessler;musica')]
+        [('analytic_ic', False), ('aquaplanet', False), ('dyn', ''), ('dyn_kind', 'REAL64'), ('phys_kind', 'REAL64'), ('physics_suites', 'kessler;musica')]
 
         7.  Check that parse_config_opts fails correctly when given an un-recognized argument:
         >>> ConfigCAM.parse_config_opts("--phys kessler musica", test_mode=True)
@@ -627,11 +667,17 @@ class ConfigCAM:
                             default="",
                             help="""Name of dycore""")
 
+        parser.add_argument("--aquaplanet",
+                            action='store_true',
+                            required=False,
+                            help="""Flag to turn on aquaplanet
+                                 settings (0 = False, 1 = True).""")
+
         parser.add_argument("--analytic-ic",
                             action='store_true',
                             required=False,
                             help="""Flag to turn on Analytic Initial
-                                 Conditions (ICs).""")
+                                 Conditions (ICs). 0 = False, 1 = True.""")
 
         parser.add_argument("--dyn-kind",
                             type=str,
@@ -854,7 +900,7 @@ class ConfigCAM:
         retvals = generate_registry(data_search, build_cache, self.__atm_root,
                                     self.__bldroot, source_mods_dir,
                                     dyn, gen_fort_indent)
-        reg_dir, force_ccpp, reg_files, ic_names, registry_constituents, vars_init_value = retvals
+        reg_dir, force_ccpp, reg_files, ic_names, registry_constituents, restart_vars, vars_init_value = retvals
 
         #Add registry path to config object:
         reg_dir_desc = "Location of auto-generated registry code."
@@ -867,7 +913,7 @@ class ConfigCAM:
                                           self.__atm_name, phys_suites,
                                           self.__atm_root, self.__bldroot,
                                           reg_dir, reg_files, source_mods_dir,
-                                          force_ccpp)
+                                          self.__gpu_flag, force_ccpp)
         phys_dirs, force_init, _, nml_fils, capgen_db, scheme_names = retvals
 
         # Add namelist definition files to dictionary:
@@ -890,9 +936,21 @@ class ConfigCAM:
                                           capgen_db, ic_names, registry_constituents,
                                           vars_init_value)
 
-        #Add registry path to config object:
+        #Add physics initialization directory path to config object:
         init_dir_desc = "Location of auto-generated physics initialization code."
         self.create_config("init_dir", init_dir_desc, init_dir)
+
+        #---------------------------------------------------------
+        # Create restart init/write/read routines
+        #---------------------------------------------------------
+        restart_dir = generate_restart_routines(build_cache, self.__bldroot,
+                                                force_ccpp, force_init,
+                                                gen_fort_indent, capgen_db,
+                                                registry_constituents, restart_vars)
+
+        #Add physics restart directory path to config object:
+        restart_dir_desc = "Location of auto-generated physics restart code."
+        self.create_config("restart_dir", restart_dir_desc, restart_dir)
 
         #--------------------------------------------------------------
         # write out the cache here as we have completed pre-processing

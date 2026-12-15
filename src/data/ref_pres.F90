@@ -15,8 +15,17 @@ module ref_pres
    use cam_abortutils,  only: endrun
 
    implicit none
-   public
-   save
+   private
+
+   public :: ref_pres_readnl
+   public :: ref_pres_init
+   public :: press_lim_idx
+
+   public :: pref_edge, pref_mid, pref_mid_norm, ptop_ref, num_pr_lev
+   public :: trop_cloud_top_press, trop_cloud_top_lev
+   public :: clim_modal_aero_top_press, clim_modal_aero_top_lev
+   public :: do_molec_press, molec_diff_bot_press, do_molec_diff, nbot_molec
+   public :: gravity_wave_taper_bot_press, nbot_gravity_wave_top_taper
 
    ! Reference pressures (Pa)
    !> \section arg_table_ref_pres  Argument Table
@@ -56,6 +65,12 @@ module ref_pres
    logical, protected :: do_molec_diff = .false.
    integer, protected :: nbot_molec = 0
 
+   ! Pressure limit used to set gravity wave tapering at top of model (Pa)
+   real(kind_phys), parameter :: gravity_wave_taper_bot_press = 0.6E-02_kind_phys
+
+   ! Bottom level for tapering gravity waves at top of model
+   integer, protected :: nbot_gravity_wave_top_taper = 0
+
 !====================================================================================
 contains
 !====================================================================================
@@ -70,6 +85,7 @@ contains
 
       ! Local variables
       integer :: unitn, ierr
+      character(len=256) :: errmsg
       character(len=*), parameter :: subname = 'ref_pres_readnl'
 
       namelist /ref_pres_nl/ trop_cloud_top_press, clim_modal_aero_top_press,&
@@ -77,12 +93,12 @@ contains
       !-----------------------------------------------------------------------------
 
       if (masterproc) then
-         open( newunit=unitn, file=trim(nlfile), status='old' )
+         open(newunit=unitn, file=trim(nlfile), status='old', action='read')
          call find_group_name(unitn, 'ref_pres_nl', status=ierr)
          if (ierr == 0) then
-            read(unitn, ref_pres_nl, iostat=ierr)
+            read(unitn, ref_pres_nl, iostat=ierr, iomsg=errmsg)
             if (ierr /= 0) then
-               call endrun(subname // ':: ERROR reading namelist')
+               call endrun(subname // ':: ERROR reading namelist: ' // trim(errmsg))
             end if
          end if
          close(unitn)
@@ -120,25 +136,26 @@ contains
       ! local variables
       real(kind_phys) :: psurf_ref                   ! air pressure at bottom of model reference profile
       integer :: iret ! return status integer
+      character(len=256) :: errmsg
       character(len=*), parameter :: subname = 'ref_pres_init'
 
       !---------------------------------------------------------------------------
 
       ! Allocate variables:
 
-      allocate (pref_edge(pverp), stat=iret)
+      allocate (pref_edge(pverp), stat=iret, errmsg=errmsg)
       if (iret /= 0) then
-         call endrun(subname//': allocate pref_edge(pverp) failed with stat: '//to_str(iret))
+         call endrun(subname//': allocate pref_edge(pverp) failed with stat: '//to_str(iret)//': '//trim(errmsg))
       end if
 
-      allocate (pref_mid(pver), stat=iret)
+      allocate (pref_mid(pver), stat=iret, errmsg=errmsg)
       if (iret /= 0) then
-         call endrun(subname//': allocate pref_mid(pver) failed with stat: '//to_str(iret))
+         call endrun(subname//': allocate pref_mid(pver) failed with stat: '//to_str(iret)//': '//trim(errmsg))
       end if
 
-      allocate (pref_mid_norm(pver), stat=iret)
+      allocate (pref_mid_norm(pver), stat=iret, errmsg=errmsg)
       if (iret /= 0) then
-         call endrun(subname//': allocate pref_mid_norm(pver) failed with stat: '//to_str(iret))
+         call endrun(subname//': allocate pref_mid_norm(pver) failed with stat: '//to_str(iret)//': '//trim(errmsg))
       end if
 
       pref_edge = pref_edge_in
@@ -165,6 +182,11 @@ contains
             top=.false.)
       end if
 
+      ! Find level corresponding to the bottom for tapering gravity waves
+      ! at the top of model.
+      nbot_gravity_wave_top_taper = press_lim_idx(gravity_wave_taper_bot_press, &
+         top=.true.)
+
       ! Tell rest of model that variables have been initialized:
       ! pref_edge_in
       call mark_as_initialized("reference_pressure_at_interface")
@@ -179,15 +201,19 @@ contains
       ! trop_cloud_top_lev
       call mark_as_initialized("vertical_layer_index_of_troposphere_cloud_physics_top")
       ! clim_modal_aero_top_lev
-      call mark_as_initialized("index_of_air_pressure_at_top_of_aerosol_model")
+      call mark_as_initialized("vertical_layer_index_of_aerosol_model_top")
       ! do_molec_press
       call mark_as_initialized("largest_model_top_pressure_that_allows_molecular_diffusion")
       ! molec_diff_bot_press
       call mark_as_initialized("pressure_at_bottom_of_molecular_diffusion")
       ! do_molec_diff
-      call mark_as_initialized("flag_for_molecular_diffusion")
+      call mark_as_initialized("do_molecular_diffusion")
       ! nbot_molec
-      call mark_as_initialized("index_of_pressure_at_bottom_of_molecular_diffusion")
+      call mark_as_initialized("vertical_layer_index_at_bottom_of_molecular_diffusion")
+      ! gravity_wave_taper_bot_press
+      call mark_as_initialized("largest_model_top_pressure_that_allows_tapering_gravity_wave_drag_at_model_top")
+      ! nbot_gravity_wave_top_taper
+      call mark_as_initialized("vertical_index_of_bottom_limit_for_tapering_gravity_wave_drag_at_model_top")
 
    end subroutine ref_pres_init
 

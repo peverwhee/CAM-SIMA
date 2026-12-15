@@ -33,6 +33,7 @@ sys.path.append(_REG_GEN_DIR)
 # Import needed registry and other src/data scripts:
 from generate_registry_data import gen_registry
 from write_init_files import write_init_files
+from write_restart_physics import write_restart_physics
 
 ###############################################################################
 
@@ -292,8 +293,9 @@ def _find_metadata_files(source_dirs, scheme_finder):
                                 bad_xml_sources.append(xml_file)
                             # end if
                             for scheme in schemes:
-                                meta_files[scheme] = (path, source_file,
-                                                      xml_file)
+                                if scheme not in meta_files:
+                                    meta_files[scheme] = (path, source_file,
+                                                          xml_file)
                             # End for
                         else:
                             # Add meta file to list of files
@@ -358,6 +360,68 @@ def _update_genccpp_dir(utility_files, genccpp_dir):
     # end for
 
 ###############################################################################
+def _set_rrtmgp_dependencies(dependency_files, gpu_flag):
+###############################################################################
+    """
+    Modify the list of files that physics schemes depend on
+    (as provided by the CCPP) so that the correct RRTMGP
+    dependencies exist for either CPUs or GPUs.
+
+    This function returns a modified list with either the
+    CPU or GPU RRTMGP dependencies, but not both.
+
+    >>> in_files = ['/some/path/file.F90','/some/rte-kernels/rrtmgp.F90', \
+                    '/some/rte-kernels/accel/rrtmgp.F90', \
+                    '/some/rte-kernels/mo_rte_solver_kernels.F90', \
+                    '/some/rte-kernels/accel/mo_rte_solver_kernels.F90', \
+                    '/some/other/path/file.F90', \
+                    '/other/rrtmgp-kernels/mo_gas_optics_rrtmgp_kernels.F90', \
+                    '/other/rrtmgp-kernels/accel/mo_gas_optics_rrtmgp_kernels.F90', ]
+    >>> _set_rrtmgp_dependencies(in_files, False)
+    ['/some/path/file.F90', '/some/rte-kernels/rrtmgp.F90', \
+'/some/rte-kernels/accel/rrtmgp.F90', '/some/rte-kernels/mo_rte_solver_kernels.F90', \
+'/some/other/path/file.F90', '/other/rrtmgp-kernels/mo_gas_optics_rrtmgp_kernels.F90']
+
+    >>> _set_rrtmgp_dependencies(in_files, True)
+    ['/some/path/file.F90', '/some/rte-kernels/rrtmgp.F90', \
+'/some/rte-kernels/accel/rrtmgp.F90', \
+'/some/rte-kernels/accel/mo_rte_solver_kernels.F90', '/some/other/path/file.F90', \
+'/other/rrtmgp-kernels/accel/mo_gas_optics_rrtmgp_kernels.F90']
+    """
+
+    # Create new list of CCPP-dependent files:
+    new_dependency_files = []
+
+    # List of directory strings that indicate
+    # RRTMGP dependencies:
+    rrtmgp_subdirs = ['rte-kernels', 'rrtmgp-kernels']
+
+    # List of RRTMGP files that differ between CPUs and GPUs:
+    rrtmgp_files = ['mo_rte_solver_kernels.F90',
+                    'mo_optical_props_kernels.F90',
+                    'mo_gas_optics_rrtmgp_kernels.F90']
+
+
+    for file_path in dependency_files:
+        if any(subdir in file_path for subdir in rrtmgp_subdirs):
+            if any(rfile in file_path for rfile in rrtmgp_files):
+                if (gpu_flag and 'accel' in file_path):
+                    #If GPU-enabled and is "accelerated", include it:
+                    new_dependency_files.append(file_path)
+                elif (not gpu_flag and 'accel' not in file_path):
+                    #If CPU-only and not "accelerated", include it:
+                    new_dependency_files.append(file_path)
+            else:
+                #Not a hardware-dependent file, so include it:
+                new_dependency_files.append(file_path)
+        else:
+            #Not an RRTMGP file, so include it:
+            new_dependency_files.append(file_path)
+
+    # Return newly-modified dependency files:
+    return new_dependency_files
+
+###############################################################################
 def generate_registry(data_search, build_cache, atm_root, bldroot,
                       source_mods_dir, dycore, gen_fort_indent):
 ###############################################################################
@@ -392,7 +456,7 @@ def generate_registry(data_search, build_cache, atm_root, bldroot,
                                    gen_fort_indent, source_mods_dir, atm_root,
                                    logger=_LOGGER, schema_paths=data_search,
                                    error_on_no_validate=True)
-            retcode, reg_file_list, ic_names, registry_constituents, vars_init_value = retvals
+            retcode, reg_file_list, ic_names, registry_constituents, restart_vars, vars_init_value = retvals
             # Raise error if gen_registry failed:
             if retcode != 0:
                 emsg = "ERROR:Unable to generate CAM data structures from {}, err = {}"
@@ -403,24 +467,29 @@ def generate_registry(data_search, build_cache, atm_root, bldroot,
             reg_files_list += reg_file_list
         # End for
 
-        # Save build details in the build cache
-        reg_file_paths = [x.file_path for x in reg_file_list if x.file_path]
+        # Save build details in the build cache,
+        # removing any duplicate metadata entries
+        # created by the registry generator:
+        reg_file_paths = list(dict.fromkeys(
+            x.file_path for x in reg_file_list if x.file_path))
         build_cache.update_registry(gen_reg_file, registry_files, dycore,
-                                    reg_file_paths, ic_names, registry_constituents, vars_init_value)
+                                    reg_file_paths, ic_names, registry_constituents, restart_vars, vars_init_value)
     else:
         # If we did not run the registry generator, retrieve info from cache
         reg_file_paths = build_cache.reg_file_list()
         ic_names = build_cache.ic_names()
         registry_constituents = build_cache.constituents()
+        restart_vars = build_cache.restart_vars()
         vars_init_value = build_cache.vars_init_value()
     # End if
 
-    return genreg_dir, do_gen_registry, reg_file_paths, ic_names, registry_constituents, vars_init_value
+    return genreg_dir, do_gen_registry, reg_file_paths, ic_names, registry_constituents, restart_vars, vars_init_value
 
 ###############################################################################
 def generate_physics_suites(build_cache, preproc_defs, host_name,
                             phys_suites_str, atm_root, bldroot,
-                            reg_dir, reg_files, source_mods_dir, force):
+                            reg_dir, reg_files, source_mods_dir,
+                            gpu_flag, force):
 ###############################################################################
     """
     Generate the source for the configured physics suites,
@@ -665,8 +734,6 @@ def generate_physics_suites(build_cache, preproc_defs, host_name,
         build_cache.update_ccpp(sdfs, scheme_files, host_files, xml_files,
                                 scheme_nl_meta_files, nl_groups, create_nl_file,
                                 preproc_cache_str, kind_types)
-        ##XXgoldyXX: v Temporary fix: Copy CCPP Framework source code into
-        ##XXgoldyXX: v   generated code directory
         request = DatatableReport("utility_files")
         ufiles_str = datatable_report(cap_output_file, request, ";")
         utility_files = ufiles_str.split(';')
@@ -675,8 +742,15 @@ def generate_physics_suites(build_cache, preproc_defs, host_name,
         dep_str = datatable_report(cap_output_file, request, ";")
         if len(dep_str) > 0:
             dependency_files = dep_str.split(';')
+            # If using RRTMGP in the physics suite, then modify
+            # the provided dependency files list to use the correct
+            # CPU or GPU RRTMGP dependencies:
+            if any("rrtmgp_" in scheme_name for scheme_name in scheme_names):
+                dependency_files = _set_rrtmgp_dependencies(dependency_files,
+                                                            gpu_flag)
+
+            # Copy dependencies files into CCPP build directory
             _update_genccpp_dir(dependency_files, genccpp_dir)
-        ##XXgoldyXX: ^ Temporary fix:
     # End if
 
     return [physics_blddir, genccpp_dir], do_gen_ccpp, cap_output_file,       \
@@ -696,7 +770,7 @@ def generate_init_routines(build_cache, bldroot, force_ccpp, force_init,
     and/or script).
     """
 
-    #Add new directory to build path:
+    # Add new directory to build path:
     init_dir = os.path.join(bldroot, "phys_init")
     # Use this for cache check
     gen_init_file = os.path.join(_REG_GEN_DIR, "write_init_files.py")
@@ -707,11 +781,11 @@ def generate_init_routines(build_cache, bldroot, force_ccpp, force_init,
         if force_ccpp or force_init:
             do_gen_init = True
         else:
-            #If not, then check cache to see if actual
-            #"write_init_files.py" was modified:
+            # If not, then check cache to see if actual
+            # "write_init_files.py" was modified:
             do_gen_init = build_cache.init_write_mismatch(gen_init_file)
     else:
-        #If no directory exists, then one will need
+        # If no directory exists, then one will need
         # to create new routines:
         os.mkdir(init_dir)
         do_gen_init = True
@@ -740,6 +814,53 @@ def generate_init_routines(build_cache, bldroot, force_ccpp, force_init,
     # End if
 
     return init_dir
+
+###############################################################################
+def generate_restart_routines(build_cache, bldroot, force_ccpp, force_restart,
+                              gen_fort_indent, cap_database, registry_constituents,
+                              restart_vars):
+###############################################################################
+    """
+    Generate the physics restart routines (restart_physics.F90) using
+    both the registry and the CCPP physics suites if required
+    (new case or changes to registry or CCPP source(s), meta-data,
+    and/or script).
+    """
+
+    #Add new directory to build path:
+    restart_dir = os.path.join(bldroot, "phys_restart")
+    # Use this for cache check
+    gen_restart_file = os.path.join(_REG_GEN_DIR, "write_restart_physics.py")
+
+    # Figure out if we need to generate new restart routines:
+    if os.path.exists(restart_dir):
+        # Check if registry and / or CCPP suites were modified:
+        if force_ccpp or force_restart:
+            do_gen_restart = True
+        else:
+            #If not, then check cache to see if actual
+            #"restart_physics.py" was modified:
+            do_gen_restart = build_cache.restart_write_mismatch(gen_restart_file)
+    else:
+        #If no directory exists, then one will need
+        # to create new routines:
+        os.mkdir(restart_dir)
+        do_gen_restart = True
+    # End if
+    if do_gen_restart:
+        retmsg = write_restart_physics(cap_database, registry_constituents, restart_vars, 
+                                       restart_dir, gen_fort_indent, _LOGGER)
+        
+        #Check that script ran properly
+        if retmsg:
+            emsg = f"ERROR: Unable to generate CAM restart source code, error message is:\n{retmsg}"
+            raise CamAutoGenError(emsg)
+        #-----
+
+        # save build details in the build cache
+        build_cache.update_restart_gen(gen_restart_file)
+
+    return restart_dir
 
 #############
 # End of file

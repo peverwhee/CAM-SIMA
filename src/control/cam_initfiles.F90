@@ -10,6 +10,7 @@ module cam_initfiles
    use spmd_utils,       only: masterproc
    use cam_control_mod,  only: initial_run, restart_run, branch_run
    use cam_control_mod,  only: caseid, brnch_retain_casename
+   use cam_control_mod,  only: aqua_planet
    use cam_pio_utils,    only: cam_pio_openfile, cam_pio_closefile
    use pio,              only: file_desc_t, pio_global, pio_inq_att
    use pio,              only: pio_get_att, pio_nowrite
@@ -18,7 +19,6 @@ module cam_initfiles
 
    implicit none
    private
-   save
 
    ! Public methods
 
@@ -44,6 +44,8 @@ module cam_initfiles
    ! cam_branch_file: Filepath of primary restart file for a branch run
    character(len=cl) :: cam_branch_file = ' '
 
+   real(r8), public, protected :: scale_dry_air_mass = 0.0_r8 ! Toggle and target avg air mass
+
    ! rest_pfile: The restart pointer file contains name of most recently
    !             written primary restart file.
    !             The contents of this file are updated by cam_write_restart
@@ -68,12 +70,13 @@ CONTAINS
 
    subroutine cam_initfiles_readnl(nlfile)
 
-      use shr_nl_mod,   only: find_group_name => shr_nl_find_group_name
-      use spmd_utils,   only: mpicom, mstrid=>masterprocid
-      use mpi,          only: mpi_character, mpi_logical, mpi_real8
-      use pio,          only: pio_offset_kind
-      use ioFileMod,    only: cam_get_file, cam_open_file
-      use cam_instance, only: inst_suffix
+      use shr_nl_mod,    only: find_group_name => shr_nl_find_group_name
+      use spmd_utils,    only: mpicom, mstrid=>masterprocid
+      use mpi,           only: mpi_character, mpi_logical, mpi_real8
+      use pio,           only: pio_offset_kind
+      use ioFileMod,     only: cam_get_file, cam_open_file
+      use cam_instance,  only: inst_suffix
+      use cam_filenames, only: interpret_filename_spec
 
       ! nlfile: filepath for file containing namelist input
       character(len=*), intent(in) :: nlfile
@@ -86,19 +89,20 @@ CONTAINS
       integer                     :: xtype
       integer(pio_offset_kind)    :: slen
 
+      character(len=cl)           :: ioerrmsg
       character(len=*), parameter :: subname = 'cam_initfiles_readnl'
 
       namelist /cam_initfiles_nl/ ncdata, bnd_topo, pertlim, cam_branch_file, &
-         unset_path_str
+         unset_path_str, scale_dry_air_mass
       !------------------------------------------------------------------------
 
       if (masterproc) then
-         open(newunit=unitn, file=trim(nlfile), status='old')
+         open(newunit=unitn, action='read', file=trim(nlfile), status='old')
          call find_group_name(unitn, 'cam_initfiles_nl', status=ierr)
          if (ierr == 0) then
-            read(unitn, cam_initfiles_nl, iostat=ierr)
+            read(unitn, cam_initfiles_nl, iostat=ierr, iomsg=ioerrmsg)
             if (ierr /= 0) then
-               call endrun(subname//': ERROR: reading namelist')
+               call endrun(subname//': ERROR: reading namelist, error: '//trim(ioerrmsg))
             end if
          end if
          close(unitn)
@@ -106,39 +110,57 @@ CONTAINS
 
       call mpi_bcast(ncdata, len(ncdata), mpi_character, mstrid, mpicom, ierr)
       if (ierr /= 0) then
-         call endrun(subname//": ERROR: mpi_bcast: ncdata")
+         call endrun(subname//': ERROR: mpi_bcast: ncdata')
       end if
       call mpi_bcast(bnd_topo, len(bnd_topo), mpi_character,                  &
            mstrid, mpicom, ierr)
       if (ierr /= 0) then
-         call endrun(subname//": ERROR: mpi_bcast: bnd_topo")
+         call endrun(subname//': ERROR: mpi_bcast: bnd_topo')
       end if
       call mpi_bcast(pertlim, 1, mpi_real8, mstrid, mpicom, ierr)
       if (ierr /= 0) then
-         call endrun(subname//": ERROR: mpi_bcast: pertlim")
+         call endrun(subname//': ERROR: mpi_bcast: pertlim')
       end if
       call mpi_bcast(cam_branch_file, len(cam_branch_file), mpi_character,    &
            mstrid, mpicom, ierr)
       if (ierr /= 0) then
-         call endrun(subname//": ERROR: mpi_bcast: cam_branch_file")
+         call endrun(subname//': ERROR: mpi_bcast: cam_branch_file')
       end if
+      call mpi_bcast(scale_dry_air_mass, 1, mpi_real8, mstrid, mpicom, ierr)
+      if (ierr /= 0) then
+         call endrun(subname//': ERROR: mpi_bcast: scale_dry_air_mass')
+      endif
       call mpi_bcast(unset_path_str, len(unset_path_str), mpi_character,      &
            mstrid, mpicom, ierr)
       if (ierr /= 0) then
-         call endrun(subname//": ERROR: mpi_bcast: unset_path_str")
+         call endrun(subname//': ERROR: mpi_bcast: unset_path_str')
       end if
 
       ! Set pointer file name based on instance suffix
-      rest_pfile = './rpointer.atm' //trim(inst_suffix)
+      rest_pfile = './rpointer.cam' //trim(inst_suffix)
 
       ! Set name of primary restart file
       if (restart_run) then
          ! Read name of restart file from pointer file
          if (masterproc) then
-            call cam_open_file(rest_pfile, unitn, 'f', status="old")
-            read (unitn, '(a)', iostat=ierr) restart_file
+            rest_pfile = interpret_filename_spec('rpointer.cam'//trim(inst_suffix)//'.%y-%m-%d-%s', prev=.true.)
+            inquire(file=trim(rest_pfile),exist=filefound)
+            if(.not. filefound) then
+               write(iulog,*) 'INFO : rpointer file '//trim(rest_pfile)//' not found.'
+               rest_pfile = 'rpointer.cam'//trim(inst_suffix)
+               write(iulog,*) '  Try looking for "'//trim(rest_pfile)//'" ...'
+               inquire(file=trim(rest_pfile),exist=filefound)
+               if(.not. filefound) then
+                  call endrun(subname//': ERROR: rpointer file: '//trim(rest_pfile) // ' not found')
+               endif
+            endif
+            open(newunit=unitn, action='read', file=trim(rest_pfile), status='old', iostat=ierr, iomsg=ioerrmsg)
             if (ierr /= 0) then
-               call endrun(subname//': ERROR: reading rpointer file')
+               call endrun(subname//' ERROR: opening rpointer file: '//trim(rest_pfile)//', error: '//trim(ioerrmsg))
+            end if
+            read (unitn, '(a)', iostat=ierr, iomsg=ioerrmsg) restart_file
+            if (ierr /= 0) then
+               call endrun(subname//': ERROR: reading rpointer file: '//trim(rest_pfile)//', error: '//trim(ioerrmsg))
             end if
             close(unitn)
          end if
@@ -146,7 +168,7 @@ CONTAINS
          call mpi_bcast(restart_file, len(restart_file), mpi_character,       &
               mstrid, mpicom, ierr)
          if (ierr /= 0) then
-            call endrun(subname//": ERROR: mpi_bcast: restart_file")
+            call endrun(subname//': ERROR: mpi_bcast: restart_file')
          end if
 
       else if (branch_run) then
@@ -198,7 +220,19 @@ CONTAINS
 
          write(iulog,*) '  Maximum abs value of scale factor used to ',       &
               'perturb initial conditions, pertlim= ', pertlim
+         if (scale_dry_air_mass > 0) then
+           write(iulog,*) &
+                '  Initial condition dry mass will be scaled to: ',scale_dry_air_mass,' Pa'
+         else
+           write(iulog,*) &
+              '  Initial condition dry mass will not be scaled.'
+         end if
+      end if
 
+      ! Aquaplanet has no topography and should not have a topo file specified:
+      if (aqua_planet .and. (trim(bnd_topo) /= trim(unset_path_str))) then
+         call endrun(subname//': ERROR: bnd_topo must be unset ('//          &
+              trim(unset_path_str)//') for an aqua planet run')
       end if
 
    end subroutine cam_initfiles_readnl
@@ -206,8 +240,9 @@ CONTAINS
    !=======================================================================
 
    subroutine cam_initfiles_open()
-      use ioFileMod,    only: cam_get_file
-      use string_utils, only: to_str
+      use ioFileMod,      only: cam_get_file
+      use string_utils,   only: to_str
+      use cam_abortutils, only: check_allocate
 
       ! Open the initial conditions and topography files.
       ! ncdata_loc: filepath of initial file on local disk
@@ -217,6 +252,7 @@ CONTAINS
 
       integer :: iret
 
+      character(len=cl) :: errmsg
       character(len=*), parameter :: subname = 'cam_initfiles_open'
 
       !-----------------------------------------------------------------------
@@ -229,12 +265,9 @@ CONTAINS
                                  'Please set "ncdata" in the CAM namelist')
          end if
          call cam_get_file(ncdata, ncdata_loc)
-         allocate(fh_ini, stat=iret)
-         if (iret /= 0) then
-            call endrun(subname//': allocate fh_ini failed with stat: '//&
-                        to_str(iret))
-         end if
-
+         allocate(fh_ini, stat=iret, errmsg=errmsg)
+         call check_allocate(iret, subname, 'fh_ini',                   &
+                             file=__FILE__, line=__LINE__, errmsg=errmsg)
          call cam_pio_openfile(fh_ini, ncdata_loc, pio_nowrite)
       else
          fh_ini => fh_restart
@@ -243,11 +276,9 @@ CONTAINS
       ! Open topography dataset if used.
       if (trim(bnd_topo) /= trim(unset_path_str)) then
          if ((trim(bnd_topo) /= 'bnd_topo') .and. (len_trim(bnd_topo) > 0)) then
-            allocate(fh_topo, stat=iret)
-            if (iret /= 0) then
-               call endrun(subname//': allocate fh_topo failed with stat: '//&
-                           to_str(iret))
-            end if
+            allocate(fh_topo, stat=iret, errmsg=errmsg)
+            call check_allocate(iret, subname, 'fh_topo',                   &
+                          file=__FILE__, line=__LINE__, errmsg=errmsg)
 
             call cam_get_file(bnd_topo, bnd_topo_loc)
             call cam_pio_openfile(fh_topo, bnd_topo_loc, pio_nowrite)
@@ -264,16 +295,16 @@ CONTAINS
 
    !=======================================================================
 
-   function initial_file_get_id()
-      type(file_desc_t), pointer :: initial_file_get_id
-      initial_file_get_id => fh_ini
+   function initial_file_get_id() result(get_id)
+      type(file_desc_t), pointer :: get_id
+      get_id => fh_ini
    end function initial_file_get_id
 
    !=======================================================================
 
-   function topo_file_get_id()
-      type(file_desc_t), pointer :: topo_file_get_id
-      topo_file_get_id => fh_topo
+   function topo_file_get_id() result(get_id)
+      type(file_desc_t), pointer :: get_id
+      get_id => fh_topo
    end function topo_file_get_id
 
    !=======================================================================
@@ -302,7 +333,7 @@ CONTAINS
 
    !=======================================================================
 
-   character(len=cl) function cam_initfiles_get_caseid()
+   character(len=cl) function cam_initfiles_get_caseid() result(caseid)
 
       ! Return the caseid of the previous case (i.e., the one read from the
       !     restart file)
@@ -313,13 +344,13 @@ CONTAINS
       if (initial_run) then
          call endrun (subname//': ERROR: caseid not read from restart file?')
       end if
-      cam_initfiles_get_caseid = caseid_prev
+      caseid = caseid_prev
 
    end function cam_initfiles_get_caseid
 
    !=======================================================================
 
-   character(len=cl) function cam_initfiles_get_restdir()
+   character(len=cl) function cam_initfiles_get_restdir() result(restdir)
 
       ! Return directory containing initial restart file
 
@@ -332,7 +363,7 @@ CONTAINS
          call endrun (subname//': ERROR: No restart file available')
       end if
 
-      cam_initfiles_get_restdir = get_dir(restart_file)
+      restdir = get_dir(restart_file)
 
    end function cam_initfiles_get_restdir
 

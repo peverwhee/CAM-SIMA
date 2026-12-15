@@ -97,7 +97,7 @@ class RegistryTest(unittest.TestCase):
         out_meta = os.path.join(_TMP_DIR, out_source_name + '.meta')
         remove_files([out_source, out_meta])
         # Run test
-        retcode, files, _, _, _ = gen_registry(filename, 'fv', _TMP_DIR, 2,
+        retcode, files, _, _, _, _ = gen_registry(filename, 'fv', _TMP_DIR, 2,
                                                _SRC_MOD_DIR, _CAM_ROOT,
                                                loglevel=logging.ERROR,
                                                error_on_no_validate=True)
@@ -125,7 +125,7 @@ class RegistryTest(unittest.TestCase):
         filename = os.path.join(_SAMPLE_FILES_DIR, "reg_bad_xml.xml")
         out_name = "physics_types_bad"
         # Try to generate the registry
-        with self.assertRaises(CCPPError) as cerr:
+        with self.assertRaises(ValueError) as cerr:
             retcode, files, _ = gen_registry(filename, 'se', _TMP_DIR, 2,
                                              _SRC_MOD_DIR, _CAM_ROOT,
                                              loglevel=logging.ERROR,
@@ -133,8 +133,8 @@ class RegistryTest(unittest.TestCase):
         # end with
         expected_error = "reg_bad_xml.xml:32: element ic_file_input_name: Schemas validity error : Element 'ic_file_input_name': This element is not expected. Expected is one of ( initial_value, ic_file_input_names )."
         split_exception = str(cerr.exception).split('\n')
-        amsg = f"Test failure: exception raised is {len(split_exception)} lines long and is expected to be 4"
-        self.assertEqual(len(split_exception), 4, msg=amsg)
+        amsg = f"Test failure: exception raised is {len(split_exception)} lines long and is expected to be 5"
+        self.assertEqual(len(split_exception), 5, msg=amsg)
         # Check that the full xmllint message was returned
         self.assertTrue(split_exception[2].endswith(expected_error))
 
@@ -158,7 +158,7 @@ class RegistryTest(unittest.TestCase):
             out_meta = os.path.join(_TMP_DIR, out_meta_name)
             remove_files([out_source, out_meta])
             # Run dycore
-            retcode, files, _, _, _ = gen_registry(filename, dycore, _TMP_DIR, 2,
+            retcode, files, _, _, _, _ = gen_registry(filename, dycore, _TMP_DIR, 2,
                                                    _SRC_MOD_DIR, _CAM_ROOT,
                                                    loglevel=logging.ERROR,
                                                    error_on_no_validate=True)
@@ -205,7 +205,7 @@ class RegistryTest(unittest.TestCase):
         out_meta = os.path.join(_TMP_DIR, out_meta_name)
         remove_files([out_source, out_meta])
         # Run dycore
-        retcode, files, _, _, _ = gen_registry(filename, 'se', _TMP_DIR, 2,
+        retcode, files, _, _, _, _ = gen_registry(filename, 'se', _TMP_DIR, 2,
                                                _SRC_MOD_DIR, _CAM_ROOT,
                                                loglevel=logging.ERROR,
                                                error_on_no_validate=True)
@@ -245,7 +245,7 @@ class RegistryTest(unittest.TestCase):
         out_meta = os.path.join(_TMP_DIR, out_meta_name)
         remove_files([out_source, out_meta])
         # Run dycore
-        retcode, files, _, _, _ = gen_registry(filename, 'se', _TMP_DIR, 2,
+        retcode, files, _, _, _, _ = gen_registry(filename, 'se', _TMP_DIR, 2,
                                                _SRC_MOD_DIR, _CAM_ROOT,
                                                loglevel=logging.ERROR,
                                                error_on_no_validate=True)
@@ -283,7 +283,7 @@ class RegistryTest(unittest.TestCase):
         out_meta = os.path.join(_TMP_DIR, out_name + '.meta')
         remove_files([out_source, out_meta])
         # generate registry
-        retcode, files, _, _, _ = gen_registry(filename, 'se', _TMP_DIR, 2,
+        retcode, files, _, _, _, _ = gen_registry(filename, 'se', _TMP_DIR, 2,
                                               _SRC_MOD_DIR, _CAM_ROOT,
                                               loglevel=logging.ERROR,
                                               error_on_no_validate=True)
@@ -337,7 +337,7 @@ class RegistryTest(unittest.TestCase):
         shutil.copy(meta_file, tmp_src_dir)
 
         # Generate registry
-        retcode, files, _, _, _ = gen_registry(filename, 'se', _TMP_DIR, 2,
+        retcode, files, _, _, _, _ = gen_registry(filename, 'se', _TMP_DIR, 2,
                                                _SRC_MOD_DIR, _TMP_DIR,
                                                loglevel=logging.ERROR,
                                                error_on_no_validate=True)
@@ -394,7 +394,7 @@ class RegistryTest(unittest.TestCase):
         shutil.copy(meta_file, source_mod_file)
 
         # Generate registry
-        retcode, files, _, _, _ = gen_registry(filename, 'se', _TMP_DIR, 2,
+        retcode, files, _, _, _, _ = gen_registry(filename, 'se', _TMP_DIR, 2,
                                                tmp_src_dir, _CAM_ROOT,
                                                loglevel=logging.ERROR,
                                                error_on_no_validate=True)
@@ -445,7 +445,7 @@ class RegistryTest(unittest.TestCase):
         remove_files([out_source, out_meta])
 
         # Run test
-        retcode, files, _, _, _ = gen_registry(filename, 'se', _TMP_DIR, 2,
+        retcode, files, _, _, _, _ = gen_registry(filename, 'se', _TMP_DIR, 2,
                                                _SRC_MOD_DIR, _CAM_ROOT,
                                                loglevel=logging.ERROR,
                                                error_on_no_validate=True)
@@ -454,7 +454,7 @@ class RegistryTest(unittest.TestCase):
         amsg = f"Test failure: retcode={retcode}"
         self.assertEqual(retcode, 0, msg=amsg)
         flen = len(files)
-        amsg = f"Test failure: Found {flen} files, expected 2"
+        amsg = f"Test failure: Found {flen} files, expected 4"
         self.assertEqual(flen, 4, msg=amsg)
 
         # Make sure each output file was created
@@ -476,6 +476,41 @@ class RegistryTest(unittest.TestCase):
         num_vars = len(mvars)
         amsg = f"Expected 14 metadata variables, found {num_vars}"
         self.assertEqual(num_vars, 14, msg=amsg)
+
+    def test_good_self_ref_dim_registry(self):
+        """Test that a registry with self-referential dimensions
+        (dimensions defined as variables in the same module) generates
+        correct local aliases in the allocate subroutine."""
+        # Setup test
+        filename = os.path.join(_SAMPLE_FILES_DIR, "reg_good_self_ref_dim.xml")
+        out_source_name = "physics_types_self_ref_dim"
+        in_source = os.path.join(_SAMPLE_FILES_DIR, out_source_name + '.F90')
+        in_meta = os.path.join(_SAMPLE_FILES_DIR, out_source_name + '.meta')
+        out_source = os.path.join(_TMP_DIR, out_source_name + '.F90')
+        out_meta = os.path.join(_TMP_DIR, out_source_name + '.meta')
+        remove_files([out_source, out_meta])
+        # Run test
+        retcode, files, _, _, _, _ = gen_registry(filename, 'fv', _TMP_DIR, 2,
+                                               _SRC_MOD_DIR, _CAM_ROOT,
+                                               loglevel=logging.ERROR,
+                                               error_on_no_validate=True)
+        # Check return code
+        amsg = f"Test failure: retcode={retcode}"
+        self.assertEqual(retcode, 0, msg=amsg)
+        flen = len(files)
+        amsg = f"Test failure: Found {flen} files, expected 1"
+        self.assertEqual(flen, 1, msg=amsg)
+        # Make sure each output file was created
+        amsg = f"{out_meta} does not exist"
+        self.assertTrue(os.path.exists(out_meta), msg=amsg)
+        amsg = f"{out_source} does not exist"
+        self.assertTrue(os.path.exists(out_source), msg=amsg)
+        # For each output file, make sure it matches input file
+        amsg = f"{out_meta} does not match {in_meta}"
+        self.assertTrue(filecmp.cmp(out_meta, in_meta, shallow=False), msg=amsg)
+        amsg = f"{out_source} does not match {in_source}"
+        self.assertTrue(filecmp.cmp(out_source, in_source, shallow=False),
+                        msg=amsg)
 
     def test_no_metadata_file_registry(self):
         """Test code and metadata generation from a good registry with
@@ -552,7 +587,7 @@ class RegistryTest(unittest.TestCase):
         # End for
         tree.write(filename)
         # Run test
-        retcode, files, _, _, _ = gen_registry(filename, 'eul', _TMP_DIR, 2,
+        retcode, files, _, _, _, _ = gen_registry(filename, 'eul', _TMP_DIR, 2,
                                                _SRC_MOD_DIR, _CAM_ROOT,
                                                loglevel=logging.ERROR,
                                                error_on_no_validate=True)
@@ -618,7 +653,6 @@ class RegistryTest(unittest.TestCase):
 
         # Setup test
         infilename = os.path.join(_SAMPLE_FILES_DIR, "reg_good_simple.xml")
-        tree, root = read_xml_file(infilename)
 
         # Open base XML file:
         base_tree = ET.parse(infilename)
@@ -647,7 +681,7 @@ class RegistryTest(unittest.TestCase):
         filename = os.path.join(_TMP_DIR, "test_registry_initial_value_tie.xml")
 
         # Attempt to generate registry:
-        with self.assertRaises(CCPPError) as cerr:
+        with self.assertRaises(ValueError) as cerr:
             retcode, files, _ = gen_registry(filename, 'se', _TMP_DIR, 2,
                                              _SRC_MOD_DIR, _CAM_ROOT,
                                              loglevel=logging.ERROR,

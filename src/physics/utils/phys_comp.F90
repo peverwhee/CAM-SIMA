@@ -22,12 +22,17 @@ module phys_comp
    ! suite_name: Suite we are running
    character(len=SHR_KIND_CS), public, protected :: phys_suite_name = unset_str
 
+   ! ncdata_check: Path to file for physics_check_data to verify against
+   ! at the end of every timestep (if not unset)
+   character(len=SHR_KIND_CL), public, protected :: ncdata_check = unset_str
+
    ! Private module data
    character(len=SHR_KIND_CS), allocatable :: suite_names(:)
-   character(len=SHR_KIND_CS) :: suite_parts_expect(2) = (/"physics_before_coupler", "physics_after_coupler "/)
+   character(len=SHR_KIND_CS) :: suite_parts_expect(2) = ["physics_before_coupler", "physics_after_coupler "]
    character(len=SHR_KIND_CS), allocatable :: suite_parts(:)
-   character(len=SHR_KIND_CL)              :: ncdata_check = unset_str
    logical                                 :: ncdata_check_err = .false.
+   integer, parameter                      :: max_check_exclude = 200
+   character(len=SHR_KIND_CL)              :: ncdata_check_exclude(max_check_exclude)
    character(len=SHR_KIND_CL)              :: cam_physics_mesh = unset_str
    character(len=SHR_KIND_CS)              :: cam_take_snapshot_before = unset_str
    character(len=SHR_KIND_CS)              :: cam_take_snapshot_after = unset_str
@@ -47,19 +52,21 @@ CONTAINS
       use cam_abortutils,  only: endrun
       use cam_initfiles,   only: unset_path_str
       use cam_ccpp_cap,    only: ccpp_physics_suite_list
+      use physics_data,    only: set_check_field_exclusions
 
       ! filepath for file containing namelist input
       character(len=*), intent(in) :: nlfilename
 
       ! Local variables
       character(len=SHR_KIND_CS)  :: physics_suite
+      character(len=SHR_KIND_CL)  :: io_errmsg
 
       integer                     :: unitn, ierr, i
       character(len=*), parameter :: subname = 'phys_readnl'
 
       namelist /physics_nl/ ncdata_check, min_difference, min_relative_value,&
          cam_take_snapshot_before, cam_take_snapshot_after, cam_physics_mesh,&
-         physics_suite, ncdata_check_err
+         physics_suite, ncdata_check_err, ncdata_check_exclude
 
       ! Initialize namelist variables to invalid values
       min_difference           = HUGE(1.0_kind_phys)
@@ -70,15 +77,16 @@ CONTAINS
       ncdata_check             = unset_path_str
       physics_suite            = unset_str
       ncdata_check_err         = .false.
+      ncdata_check_exclude(:)  = ''
 
       ! Read namelist
       if (masterproc) then
-         open(newunit=unitn, file=trim(nlfilename), status='old')
+         open(newunit=unitn, action='read', file=trim(nlfilename), status='old')
          call find_group_name(unitn, 'physics_nl', status=ierr)
          if (ierr == 0) then
-            read(unitn, physics_nl, iostat=ierr)
+            read(unitn, physics_nl, iostat=ierr, iomsg=io_errmsg)
             if (ierr /= 0) then
-               call endrun(subname // ':: ERROR reading namelist')
+               call endrun(subname // ':: ERROR reading namelist: ' // trim(io_errmsg))
             end if
          end if
          close(unitn)
@@ -101,6 +109,12 @@ CONTAINS
         mpi_character, masterprocid, mpicom, ierr)
       call mpi_bcast(ncdata_check_err, 1, mpi_logical, masterprocid,       &
         mpicom, ierr)
+      call mpi_bcast(ncdata_check_exclude,                                 &
+        len(ncdata_check_exclude(1))*max_check_exclude, mpi_character,     &
+        masterprocid, mpicom, ierr)
+
+      ! Store the check-exclusion patterns for use by check_field
+      call set_check_field_exclusions(ncdata_check_exclude)
 
       ! Check that the listed physics suite is actually present
       ! in the CCPP physics suite list:
@@ -131,6 +145,15 @@ CONTAINS
                min_difference
             write(iulog,*) 'Value Under Which Absolute Difference Calculated: ', &
                min_relative_value
+            if (any(len_trim(ncdata_check_exclude) > 0)) then
+               write(iulog,*) '    Variables excluded from the check by pattern ', &
+                  '(first match wins, ''!'' keeps):'
+               do i = 1, max_check_exclude
+                  if (len_trim(ncdata_check_exclude(i)) > 0) then
+                     write(iulog,*) '      ', trim(ncdata_check_exclude(i))
+                  end if
+               end do
+            end if
          else
             write(iulog,*) '  Physics data check will not be performed'
          end if
@@ -170,24 +193,79 @@ CONTAINS
    end subroutine phys_register
 
    subroutine phys_init()
-      use cam_abortutils,       only: endrun
-      use physics_grid,         only: columns_on_task
-      use vert_coord,           only: pver, pverp
-      use cam_thermo,           only: cam_thermo_init
-      use cam_thermo_formula,   only: cam_thermo_formula_init
-      use physics_types,        only: allocate_physics_types_fields
-      use cam_ccpp_cap,         only: cam_ccpp_physics_initialize
+      use cam_abortutils,            only: endrun
+      use physics_grid,              only: columns_on_task
+      use vert_coord,                only: pver, pverp
+      use cam_thermo,                only: cam_thermo_init
+      use cam_thermo_formula,        only: cam_thermo_formula_init
+      use cam_ccpp_cap,              only: cam_ccpp_physics_initialize
+      use cam_ccpp_cap,              only: cam_constituents_array
+      use cam_ccpp_cap,              only: cam_model_const_properties
+      use cam_constituents,          only: num_constituents
+      use cam_constituents,          only: const_mark_as_initialized
+      use cam_constituents,          only: const_is_initialized
+      use ccpp_constituent_prop_mod, only: ccpp_constituent_prop_ptr_t
+      use runtime_obj,               only: cam_runtime_opts
+
+      ! Local variables
+      type(ccpp_constituent_prop_ptr_t), pointer :: const_props(:)
+      real(kind_phys),                   pointer :: const_array(:,:,:)
+      real(kind_phys)                            :: const_default
+      integer                                    :: const_idx
 
       call cam_thermo_init(columns_on_task, pver, pverp)
       call cam_thermo_formula_init()
-
-      !Allocate CAM-SIMA registry variables:
-      call allocate_physics_types_fields(set_init_val_in=.true., reallocate_in=.false.)
 
       !Run CCPP "init" phase:
       call cam_ccpp_physics_initialize(phys_suite_name)
       if (errcode /= 0) then
          call endrun('cam_ccpp_physics_initialize: '//trim(errmsg))
+      end if
+
+      ! There are two ways constituents acquire their initial conditions (ICs) at this point
+      ! before the physics-side IC read (see below) runs:
+      ! (1) For all non-null dycores:
+      !     The dycore reads advected constituent ICs (and marks them initialized)
+      !     from the IC file which is on the dynamics grid.
+      !     It is "pushed" to physics via the dynamics-physics coupling layer.
+      ! (2) Other constituent values come from physics schemes.
+      !     If physics init schemes have set values for constituents
+      !     (e.g., prescribe_radiative_gas_concentrations), then we also mark it as being
+      !     initialized so the physics-side IC read does not overwrite them or set them
+      !     to the constituent minimum.
+      !
+      ! We recognize (2) by checking whether it holds the default value the
+      ! constituents object initialized it to. This avoids schemes having dependencies
+      ! on host-side subroutines like const_mark_as_initialized.
+      !
+      ! In phys_timestep_init (careful! not init), the physics-side IC read (3) runs:
+      ! (3) For all uninitialized variables, the generated physics_read_data runs
+      !     on the physics grid for all time steps (null dycore) or initial step.
+      ! Because it runs in timestep_init phase and not init, any quantities not marked as
+      ! initialized get clobbered (with qmin, if it is not in the IC file on the physics grid)
+      ! in this phase.
+      !   n.b.: the null dycore does NOT implement (1), and relies on (3) for all snapshot fields.
+      !
+      ! For null dycores, snapshots are read from the physics grid, so nothing is marked
+      ! as initialized at this point.
+      if (cam_runtime_opts%get_dycore() /= 'null') then
+         const_props => cam_model_const_properties()
+         const_array => cam_constituents_array()
+         do const_idx = 1, num_constituents
+            ! Constituents the dycore already marked in (1) need no value check:
+            if (const_is_initialized(const_idx)) then
+               cycle
+            end if
+            ! We call the framework default_value here because for constituents that do not have
+            ! a default value, it is huge(1.0) and that magic value is private to the framework:
+            call const_props(const_idx)%default_value(const_default, errcode, errmsg)
+            if (errcode /= 0) then
+               call endrun('phys_init: default_value: '//trim(errmsg))
+            end if
+            if (any(const_array(:,:,const_idx) /= const_default)) then
+               call const_mark_as_initialized(const_idx)
+            end if
+         end do
       end if
 
    end subroutine phys_init
@@ -197,16 +275,17 @@ CONTAINS
       use cam_initfiles,  only: initial_file_get_id
       use physics_types,  only: physics_types_tstep_init
       use physics_inputs, only: physics_read_data
-      use time_manager,   only: is_first_restart_step
       use time_manager,   only: get_nstep
       use cam_abortutils, only: endrun
       use cam_ccpp_cap,   only: cam_ccpp_physics_timestep_initial
       use time_manager,   only: is_first_step
+      use runtime_obj,    only: cam_runtime_opts
 
       ! Local variables
-      type(file_desc_t),     pointer       :: ncdata
-      integer                              :: data_frame
-      logical                              :: use_init_variables
+      type(file_desc_t), pointer :: ncdata
+      integer                    :: data_frame
+      logical                    :: use_init_variables
+      logical                    :: is_null_dycore
 
       ! Physics needs to read in all data not read in by the dycore
       ncdata => initial_file_get_id()
@@ -218,12 +297,25 @@ CONTAINS
       ! Initialize host model variables that must be done each time step:
       call physics_types_tstep_init()
 
-      ! Determine if we should read initialized variables from file
-      use_init_variables = (.not. is_first_step()) .and.                      &
-         (.not. is_first_restart_step())
+      ! Determine if we are running with the null dycore, which needs to
+      ! read from the IC file every time step:
+      is_null_dycore = (cam_runtime_opts%get_dycore() == 'null')
 
-      call physics_read_data(ncdata, suite_names, data_frame,                 &
-           read_initialized_variables=use_init_variables)
+      ! Determine if we should read initialized variables from file
+      use_init_variables = (.not. is_first_step())
+
+      ! Read physics data from IC file.  For the null dycore
+      ! this should be done every timestep, but for all other
+      ! dycores this should only be done at the first timestep:
+      if (.not. use_init_variables) then
+        !First time step, so always call:
+        call physics_read_data(ncdata, suite_names, data_frame,               &
+                               read_initialized_variables=use_init_variables)
+      else if(is_null_dycore) then
+        !Using null dycore, so call every time step:
+        call physics_read_data(ncdata, suite_names, data_frame,               &
+                               read_initialized_variables=use_init_variables)
+      end if
 
       ! Initialize the physics time step
       call cam_ccpp_physics_timestep_initial(phys_suite_name)

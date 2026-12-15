@@ -10,6 +10,7 @@ module physconst
    use shr_const_mod,  only: shr_const_mwwv
    use shr_const_mod,  only: shr_const_latice
    use shr_const_mod,  only: shr_const_latvap
+   use shr_const_mod,  only: shr_const_latsub
    use shr_const_mod,  only: shr_const_cpdair
    use shr_const_mod,  only: shr_const_rhofw
    use shr_const_mod,  only: shr_const_cpwv
@@ -35,7 +36,6 @@ module physconst
 
    implicit none
    private
-   save
 
    public :: physconst_readnl
 
@@ -45,13 +45,14 @@ module physconst
    !! \htmlinclude physconst.html
    ! Constants based off share code or defined in physconst
    real(kind_phys), public, parameter :: avogad      = real(shr_const_avogad, kind_phys)     ! Avogadro's number (molecules kmole-1)
-   real(kind_phys), public, parameter :: boltz       = real(shr_const_boltz, kind_phys)      ! Boltzman's constant (J K-1 molecule-1)
+   real(kind_phys), public, parameter :: boltz       = real(shr_const_boltz, kind_phys)      ! Boltzmann's constant (J K-1)
    real(kind_phys), public, parameter :: cday        = real(shr_const_cday, kind_phys)       ! sec in calendar day (seconds)
    real(kind_phys), public, parameter :: cpliq       = real(shr_const_cpfw, kind_phys)       ! specific heat of fresh h2o (J K-1 kg-1)
    real(kind_phys), public, parameter :: cpice       = real(shr_const_cpice, kind_phys)      ! specific heat of ice (J K-1 kg-1)
    real(kind_phys), public, parameter :: karman      = real(shr_const_karman, kind_phys)     ! Von Karman constant
    real(kind_phys), public, parameter :: latice      = real(shr_const_latice, kind_phys)     ! Latent heat of fusion (J kg-1)
    real(kind_phys), public, parameter :: latvap      = real(shr_const_latvap, kind_phys)     ! Latent heat of vaporization (J kg-1)
+   real(kind_phys), public, parameter :: latsub      = real(shr_const_latsub, kind_phys)     ! Latent heat of sublimation (J kg-1)
    real(kind_phys), public, parameter :: pi          = real(shr_const_pi, kind_phys)         ! 3.14...
    real(kind_phys), public, protected :: pstd        = real(shr_const_pstd, kind_phys)       ! Standard pressure (Pascals)
    real(kind_phys), public, protected :: pref        = 1.0e5_kind_phys                       ! Reference surface pressure (Pascals)
@@ -104,7 +105,7 @@ module physconst
    real(kind_phys), public, protected :: Cpd_on_Cpv   = real(shr_const_cpdair/shr_const_cpwv, kind_phys)
 
 !==============================================================================
-CONTAINS
+contains
 !==============================================================================
 
    ! Read namelist variables.
@@ -114,6 +115,7 @@ CONTAINS
       use mpi,             only: mpi_real8
       use cam_logfile,     only: iulog
       use runtime_obj,     only: unset_real
+      use shr_kind_mod,    only: shr_kind_cm
 
       ! Dummy argument: filepath for file containing namelist input
       character(len=*), intent(in) :: nlfile
@@ -132,6 +134,7 @@ CONTAINS
       integer,          parameter :: lsize = 76
       integer,          parameter :: fsize = 23
       character(len=*), parameter :: subname = 'physconst_readnl :: '
+      character(len=shr_kind_cm)  :: errmsg
       character(len=lsize)        :: banner
       character(len=lsize)        :: bline
       character(len=fsize)        :: field
@@ -164,12 +167,12 @@ CONTAINS
       bline = "***"//repeat(' ', lsize - 6)//"***"
 2000  format("*** ",a,2("   ",E18.10),"  ***")
       if (masterproc) then
-         open(newunit=unitn, file=trim(nlfile), status='old')
+         open(newunit=unitn, action='read', file=trim(nlfile), status='old')
          call find_group_name(unitn, 'physconst_nl', status=ierr)
          if (ierr == 0) then
-            read(unitn, physconst_nl, iostat=ierr)
+            read(unitn, physconst_nl, iostat=ierr, iomsg=errmsg)
             if (ierr /= 0) then
-               call endrun(subname//'ERROR reading namelist, physconst_nl')
+               call endrun(subname//'ERROR reading namelist, physconst_nl: '//trim(errmsg))
             end if
          end if
          close(unitn)
@@ -206,7 +209,7 @@ CONTAINS
       newomega =  user_defined_omega  /= shr_const_omega .and. user_defined_omega /= UNSET_NAMELIST
 
       if (newg .or. newsday .or. newmwh2o .or. newcpwv .or. newmwdry .or.     &
-           newrearth .or. newtmelt .or. newomega) then
+           newrearth .or. newtmelt .or. newomega .or. newcpair) then
 
          ! Populate the new constants into module after mpi_bcast
          if(newg)      gravit = user_defined_gravit
